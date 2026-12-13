@@ -129,11 +129,12 @@ Manifest values, class names and file names inside the APK are attacker-controll
 
 ## Roadmap
 
-* DEX bytecode walking (const-string and invoke sites) to attribute findings to app code instead of libraries
-* Scripted login/flows for authenticated exercise
-* mitmproxy integration to confirm cleartext traffic and certificate-validation bypasses
-* AAB and split-APK support
-* Baseline and waiver files for CI
+The full plan, with reasoning, sizes and risks, is in [ROADMAP.md](ROADMAP.md). The short version:
+
+* **v0.2, trustworthy:** run `verify` against real emulators in CI on several Android versions, baseline/waiver files, MASVS and MASTG mapping, a coverage report.
+* **v0.3, understand the code:** bytecode call-site analysis so findings are attributed to app code instead of libraries.
+* **v0.4, prove more:** App Links verification, mitmproxy traffic capture, scripted login flows, opt-in read-only Firebase checks.
+* **v0.5, supply chain:** CycloneDX SBOM from the APK, known-vulnerability lookup, rule packs.
 
 ## Legal
 

@@ -1,0 +1,6 @@
+/apkproof
+/dist/
+*.apk
+*.sarif
+report.html
+coverage.out

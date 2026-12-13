@@ -88,6 +88,7 @@ article.hidden{opacity:.55}
 .tag.not_reproduced,.tag.unverified{color:var(--mute)}
 .id{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--mute)}
 .comp{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;margin:6px 0;overflow-wrap:anywhere}
+ul.ev,ul.proof,.comp,.meta code{direction:ltr;text-align:left;unicode-bidi:isolate}
 ul{margin:6px 0 8px;padding-inline-start:20px}li{margin:2px 0;overflow-wrap:anywhere}
 code,.ev li{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
 .proof li::marker{color:var(--ok);content:"✔  "}

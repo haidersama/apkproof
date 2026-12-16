@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -406,6 +407,40 @@ type APKSpec struct {
 
 // BuildAPK writes a synthetic APK to path.
 func BuildAPK(path string, spec APKSpec) error {
+	b, err := APKBytes(spec)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o644)
+}
+
+// BuildZip writes a plain zip with the given entries, in sorted order. Tests
+// use it to wrap APKs from APKBytes into store bundles (XAPK, .apks).
+func BuildZip(path string, files map[string][]byte) error {
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, n := range names {
+		w, err := zw.Create(n)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(files[n]); err != nil {
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, buf.Bytes(), 0o644)
+}
+
+// APKBytes builds a synthetic APK in memory.
+func APKBytes(spec APKSpec) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	add := func(name string, b []byte) error {
@@ -419,13 +454,13 @@ func BuildAPK(path string, spec APKSpec) error {
 	if spec.ManifestXML != "" {
 		m, err := EncodeAXML(spec.ManifestXML, spec.UTF16)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if spec.PatchManifest != nil {
 			m = spec.PatchManifest(m)
 		}
 		if err := add("AndroidManifest.xml", m); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for i, d := range spec.Dex {
@@ -434,30 +469,30 @@ func BuildAPK(path string, spec APKSpec) error {
 			name = fmt.Sprintf("classes%d.dex", i+1)
 		}
 		if err := add(name, BuildDex(d)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for n, b := range spec.Files {
 		if err := add(n, b); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if spec.V1Cert != nil {
 		if err := add("META-INF/CERT.SF", []byte("Signature-Version: 1.0\n")); err != nil {
-			return err
+			return nil, err
 		}
 		if err := add("META-INF/CERT.RSA", append([]byte{0x30, 0x82, 0, 0}, spec.V1Cert...)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	out := buf.Bytes()
 	if len(spec.V2Certs) > 0 {
 		out = injectSigningBlock(out, v2Value(spec.V2Certs))
 	}
-	return os.WriteFile(path, out, 0o644)
+	return out, nil
 }
 
 func lp(b []byte) []byte { return append(le32(len(b)), b...) }

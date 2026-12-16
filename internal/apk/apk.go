@@ -49,9 +49,16 @@ type APK struct {
 	NSC      *NetworkSecurityConfig
 	Texts    []TextFile
 	Warnings []string
+	// Bundle is set when the file was a store bundle rather than a plain APK.
+	Bundle *Bundle
 }
 
-// Open parses the APK at path.
+// errNoManifest is returned for a zip that is neither an APK nor a bundle.
+var errNoManifest = errors.New("AndroidManifest.xml is missing or unreadable; this does not look like an APK")
+
+// Open parses the APK at path. Store bundles (XAPK, bundletool .apks and
+// similar zips of split APKs) are accepted too: the base APK is scanned and
+// the code, native libraries and assets of its splits are merged into it.
 func Open(p string) (*APK, error) {
 	st, err := os.Stat(p)
 	if err != nil {
@@ -62,8 +69,29 @@ func Open(p string) (*APK, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
-	a := &APK{Path: p, Size: st.Size(), SHA256: hex.EncodeToString(sum[:])}
 
+	zr, err := openZip(raw)
+	if err != nil {
+		return nil, err
+	}
+	var a *APK
+	budget := int64(maxTotal)
+	switch {
+	case hasEntry(zr, "AndroidManifest.xml"):
+		a, err = parse(zr, raw, &budget)
+	case len(innerAPKs(zr)) > 0:
+		a, err = openBundle(zr, &budget)
+	default:
+		err = errNoManifest
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.Path, a.Size, a.SHA256 = p, st.Size(), hex.EncodeToString(sum[:])
+	return a, nil
+}
+
+func openZip(raw []byte) (*zip.Reader, error) {
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	if err != nil {
 		return nil, fmt.Errorf("not a valid zip/APK: %w", err)
@@ -71,30 +99,49 @@ func Open(p string) (*APK, error) {
 	if len(zr.File) > maxEntries {
 		return nil, errors.New("too many entries in archive")
 	}
+	return zr, nil
+}
 
-	var budget int64 = maxTotal
-	read := func(f *zip.File, limit int64) ([]byte, error) {
-		if int64(f.UncompressedSize64) > limit {
-			return nil, fmt.Errorf("%s is too large (%d bytes)", f.Name, f.UncompressedSize64)
+func hasEntry(zr *zip.Reader, name string) bool {
+	for _, f := range zr.File {
+		if path.Clean(f.Name) == name {
+			return true
 		}
-		if int64(f.UncompressedSize64) > budget {
-			return nil, errors.New("archive exceeds total read budget")
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
-		}
-		defer rc.Close()
-		b, err := io.ReadAll(io.LimitReader(rc, limit+1))
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(b)) > limit {
-			return nil, fmt.Errorf("%s decompresses past its declared size", f.Name)
-		}
-		budget -= int64(len(b))
-		return b, nil
 	}
+	return false
+}
+
+// readCapped reads one zip entry, refusing entries larger than limit or than
+// what is left of *budget, and charging what it read to *budget.
+func readCapped(f *zip.File, limit int64, budget *int64) ([]byte, error) {
+	if int64(f.UncompressedSize64) > limit {
+		return nil, fmt.Errorf("%s is too large (%d bytes)", f.Name, f.UncompressedSize64)
+	}
+	if int64(f.UncompressedSize64) > *budget {
+		return nil, errors.New("archive exceeds total read budget")
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s decompresses past its declared size", f.Name)
+	}
+	*budget -= int64(len(b))
+	return b, nil
+}
+
+// parse reads one APK from its zip directory. raw is the whole APK, needed for
+// the APK Signing Block. Every byte decompressed is charged to budget, which a
+// bundle shares across all of its APKs.
+func parse(zr *zip.Reader, raw []byte, budget *int64) (*APK, error) {
+	a := &APK{}
+	read := func(f *zip.File, limit int64) ([]byte, error) { return readCapped(f, limit, budget) }
 	warn := func(format string, args ...any) { a.Warnings = append(a.Warnings, fmt.Sprintf(format, args...)) }
 
 	var v1Certs [][]byte
@@ -162,7 +209,7 @@ func Open(p string) (*APK, error) {
 		}
 	}
 	if a.Manifest == nil {
-		return nil, errors.New("AndroidManifest.xml is missing or unreadable; this does not look like an APK")
+		return nil, errNoManifest
 	}
 	a.Signing = readSigning(raw, v1Certs)
 	sort.Slice(a.Native, func(i, j int) bool { return a.Native[i].Path < a.Native[j].Path })

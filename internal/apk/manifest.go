@@ -33,9 +33,11 @@ type DeepLink struct {
 
 // Manifest is the part of AndroidManifest.xml that apkproof cares about.
 type Manifest struct {
-	Package            string
-	VersionName        string
-	VersionCode        string
+	Package     string
+	VersionName string
+	VersionCode string
+	// Split is the android split name; it is empty for a base APK.
+	Split              string
 	MinSDK             int
 	TargetSDK          int
 	Debuggable         bool
@@ -71,6 +73,7 @@ func ParseManifest(root *axml.Node) *Manifest {
 		Package:     root.Str("package"),
 		VersionName: root.Str("versionName"),
 		VersionCode: root.Str("versionCode"),
+		Split:       root.Str("split"),
 	}
 	if root.Name != "manifest" {
 		return m

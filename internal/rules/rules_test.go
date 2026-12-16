@@ -320,3 +320,82 @@ func TestRealWorldNoiseIsFiltered(t *testing.T) {
 		}
 	}
 }
+
+// obfuscatedClasses returns n classes with R8-style names (La;, Lb;, ...).
+func obfuscatedClasses(n int) []fixture.ClassSpec {
+	var out []fixture.ClassSpec
+	for i := 0; i < n; i++ {
+		name := string(rune('a'+i%26)) + string(rune('a'+i/26))
+		out = append(out, fixture.ClassSpec{Name: "L" + name + ";", Super: "Ljava/lang/Object;"})
+	}
+	return out
+}
+
+func TestTLSRuleInObfuscatedApp(t *testing.T) {
+	manifest := `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ex.app"><uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/><application android:allowBackup="false"/></manifest>`
+	tlsInit := []string{"Ljavax/net/ssl/SSLContext;->init"}
+	cases := []struct {
+		name     string
+		classes  []fixture.ClassSpec
+		sev      model.Severity
+		conf     model.Confidence
+		obfusMsg bool
+	}{
+		{
+			// The Dec 15 real-app case: OkHttp's hostname verifier renamed to ni4.
+			name: "renamed verifier in obfuscated app",
+			classes: append(obfuscatedClasses(30),
+				fixture.ClassSpec{Name: "Lni4;", Super: "Ljava/lang/Object;", Interfaces: []string{"Ljavax/net/ssl/HostnameVerifier;"}}),
+			sev: model.Low, conf: model.ConfLow, obfusMsg: true,
+		},
+		{
+			name: "named app class in obfuscated app is still reported",
+			classes: append(obfuscatedClasses(30),
+				fixture.ClassSpec{Name: "Lcom/ex/app/net/TrustAll;", Super: "Ljava/lang/Object;", Interfaces: []string{"Ljavax/net/ssl/X509TrustManager;"}}),
+			sev: model.Medium, conf: model.ConfMedium,
+		},
+		{
+			name: "short name in a readable app is still reported",
+			classes: []fixture.ClassSpec{
+				{Name: "Lcom/ex/app/Main;", Super: "Ljava/lang/Object;"},
+				{Name: "Lcom/ex/app/tm;", Super: "Ljava/lang/Object;", Interfaces: []string{"Ljavax/net/ssl/X509TrustManager;"}},
+			},
+			sev: model.Medium, conf: model.ConfMedium,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := build(t, fixture.APKSpec{
+				ManifestXML: manifest,
+				Dex:         []fixture.DexSpec{{Methods: tlsInit, Classes: tc.classes}},
+			})
+			got := byRule(rules.Run(a, rules.Options{}))["APX-C006"]
+			if len(got) != 1 {
+				t.Fatalf("expected one C006 finding, got %+v", got)
+			}
+			f := got[0]
+			if f.Severity != tc.sev || f.Confidence != tc.conf {
+				t.Errorf("got %s/%s, want %s/%s\n%s", f.Severity, f.Confidence, tc.sev, tc.conf, strings.Join(f.Evidence, "\n"))
+			}
+			ev := strings.Join(f.Evidence, "\n")
+			if strings.Contains(ev, "class names are obfuscated") != tc.obfusMsg {
+				t.Errorf("obfuscation note presence should be %v:\n%s", tc.obfusMsg, ev)
+			}
+		})
+	}
+}
+
+func TestTLSRuleStrongSignalSurvivesObfuscation(t *testing.T) {
+	a := build(t, fixture.APKSpec{
+		ManifestXML: `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ex.app"><uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/><application android:allowBackup="false"/></manifest>`,
+		Dex: []fixture.DexSpec{{
+			Fields: []string{"Lorg/apache/http/conn/ssl/SSLSocketFactory;->ALLOW_ALL_HOSTNAME_VERIFIER"},
+			Classes: append(obfuscatedClasses(30),
+				fixture.ClassSpec{Name: "Lni4;", Super: "Ljava/lang/Object;", Interfaces: []string{"Ljavax/net/ssl/HostnameVerifier;"}}),
+		}},
+	})
+	got := byRule(rules.Run(a, rules.Options{}))["APX-C006"]
+	if len(got) != 1 || got[0].Severity != model.High || got[0].Confidence != model.ConfHigh {
+		t.Errorf("ALLOW_ALL_HOSTNAME_VERIFIER must stay high in an obfuscated app: %+v", got)
+	}
+}

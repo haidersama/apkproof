@@ -227,3 +227,46 @@ func TestVerifyWithoutAdbExplains(t *testing.T) {
 		t.Errorf("expected a helpful adb error, got %d %q", code, errs)
 	}
 }
+
+func TestScanAndVerifyXAPK(t *testing.T) {
+	dir := t.TempDir()
+	base := buildSample(t)
+	baseBytes, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	split, err := fixture.APKBytes(fixture.APKSpec{
+		ManifestXML: `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.sample.app" split="config.en"/>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "sample.xapk")
+	if err := fixture.BuildZip(p, map[string][]byte{
+		"com.sample.app.apk": baseBytes,
+		"config.en.apk":      split,
+		"manifest.json":      []byte(`{"package_name":"com.sample.app"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs := exec(t, "scan", p, "-format", "json", "-fail-on", "none")
+	if code != 0 {
+		t.Fatalf("scan of an XAPK failed: %d %s", code, errs)
+	}
+	var rep struct {
+		App      struct{ Package string }
+		Warnings []string
+	}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.App.Package != "com.sample.app" || len(rep.Warnings) == 0 || !strings.Contains(rep.Warnings[0], "XAPK bundle: scanned base APK com.sample.app.apk") {
+		t.Errorf("report should name the base APK: %+v", rep)
+	}
+
+	code, _, errs = exec(t, "verify", p, "-adb", "/definitely/not/adb")
+	if code != 2 || !strings.Contains(errs, "adb install-multiple") || !strings.Contains(errs, "-skip-install") {
+		t.Errorf("verify on a bundle should explain how to install it: %d %q", code, errs)
+	}
+}

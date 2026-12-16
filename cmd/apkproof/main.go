@@ -172,6 +172,17 @@ func cmdScan(args []string, stdout, stderr io.Writer, dynamic bool) int {
 		Findings: findings, Warnings: a.Warnings,
 	}
 
+	if dynamic && a.Bundle != nil && !*skipInstall {
+		fmt.Fprintf(stderr, "apkproof: %s is a store bundle (%s), which cannot be installed as one file.\n"+
+			"Install it yourself with: adb install-multiple %q",
+			pos[0], a.Bundle.Format, a.Bundle.Base)
+		for _, s := range a.Bundle.Splits {
+			fmt.Fprintf(stderr, " %q", s)
+		}
+		fmt.Fprintf(stderr, "\n(after unzipping the bundle), then run verify again with -skip-install.\n")
+		return 2
+	}
+
 	if dynamic {
 		runner := adb.ExecRunner{Bin: *adbBin}
 		dev, err := pickDevice(ctx, runner, *serial)

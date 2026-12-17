@@ -25,6 +25,54 @@ func isLibraryClass(desc string) bool {
 	return false
 }
 
+// renamedClass reports whether a class descriptor looks renamed by R8 or
+// ProGuard: a simple name (ignoring inner-class suffixes) of one to three
+// lowercase letters or digits, such as Lni4; or La/b/c;.
+func renamedClass(desc string) bool {
+	d := strings.TrimSuffix(strings.TrimPrefix(desc, "L"), ";")
+	if i := strings.LastIndexByte(d, '/'); i >= 0 {
+		d = d[i+1:]
+	}
+	if i := strings.IndexByte(d, '$'); i >= 0 {
+		d = d[:i]
+	}
+	if d == "" || len(d) > 3 {
+		return false
+	}
+	for _, r := range d {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// Thresholds for calling a whole app obfuscated.
+const (
+	obfuscationMinClasses = 20
+	obfuscationMinPercent = 25
+)
+
+// obfuscation returns the percentage of classes whose names look renamed and
+// whether that is enough to call the app obfuscated. When it is, class-name
+// prefixes can no longer tell app code from library code.
+func (c *ctx) obfuscation() (percent int, obfuscated bool) {
+	var total, renamed int
+	for _, d := range c.a.Dex {
+		for _, cl := range d.Classes {
+			total++
+			if renamedClass(cl.Name) {
+				renamed++
+			}
+		}
+	}
+	if total == 0 {
+		return 0, false
+	}
+	percent = renamed * 100 / total
+	return percent, total >= obfuscationMinClasses && percent >= obfuscationMinPercent
+}
+
 func pretty(desc string) string {
 	d := strings.TrimSuffix(strings.TrimPrefix(desc, "L"), ";")
 	return strings.ReplaceAll(d, "/", ".")
@@ -169,7 +217,14 @@ func (c *ctx) tlsRules() {
 			conf = model.ConfMedium
 		}
 	}
+	// A validator in a renamed class of an obfuscated app may be library
+	// code (R8 renames OkHttp's OkHostnameVerifier to names like ni4), so the
+	// prefix allowlist cannot clear it. Such hits are reported, but they do
+	// not raise confidence or severity on their own.
+	percent, obfuscated := c.obfuscation()
+	strongSignal := len(ev) > 0
 	var custom []string
+	onlyRenamed := true
 	for _, d := range c.a.Dex {
 		for _, cl := range d.Classes {
 			if isLibraryClass(cl.Name) {
@@ -177,7 +232,13 @@ func (c *ctx) tlsRules() {
 			}
 			for _, i := range cl.Interfaces {
 				if i == "Ljavax/net/ssl/X509TrustManager;" || i == "Ljavax/net/ssl/HostnameVerifier;" || i == "Ljavax/net/ssl/X509ExtendedTrustManager;" {
-					custom = append(custom, fmt.Sprintf("%s implements %s", pretty(cl.Name), pretty(i)))
+					e := fmt.Sprintf("%s implements %s", pretty(cl.Name), pretty(i))
+					if obfuscated && renamedClass(cl.Name) {
+						e += " (obfuscated name: may be library code, such as OkHttp's hostname verifier)"
+					} else {
+						onlyRenamed = false
+					}
+					custom = append(custom, e)
 				}
 			}
 		}
@@ -185,7 +246,11 @@ func (c *ctx) tlsRules() {
 	sort.Strings(custom)
 	if len(custom) > 0 {
 		ev = append(ev, custom...)
-		if c.hasMethod("Ljavax/net/ssl/HttpsURLConnection;->setDefaultHostnameVerifier") ||
+		if obfuscated && onlyRenamed && !strongSignal {
+			ev = append(ev, fmt.Sprintf("%d%% of class names are obfuscated, so app code cannot be told apart from library code by name; "+
+				"read these classes before treating this as a bypass (a real bypass returns true or has an empty body)", percent))
+			sev = model.Low
+		} else if c.hasMethod("Ljavax/net/ssl/HttpsURLConnection;->setDefaultHostnameVerifier") ||
 			c.hasMethod("Ljavax/net/ssl/HttpsURLConnection;->setDefaultSSLSocketFactory") ||
 			c.hasMethod("Ljavax/net/ssl/SSLContext;->init") {
 			ev = append(ev, "custom validators are installed through SSLContext/HttpsURLConnection")

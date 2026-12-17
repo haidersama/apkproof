@@ -124,7 +124,9 @@ Manifest values, class names and file names inside the APK are attacker-controll
 * **The DEX analysis is table-based, not bytecode-based.** It knows which methods, fields, classes and string constants exist in the app, not which code path uses them, so library code can trigger rules such as weak crypto or `Runtime.exec`. That is why those findings carry lower confidence. Bytecode and data-flow analysis is the main roadmap item.
 * **The dynamic checks have been tested against scripted `adb` output, not yet against a real emulator.** The static scanner has been run on real Gradle-built APKs. Expect to adjust the output parsing for specific Android versions and report what you find.
 * `verify` exercises the app with random UI events. It will not log in or reach screens behind authentication, so the log and storage checks only see what the app does on its own. A "not reproduced" result is not proof the app is safe.
-* No iOS, no AAB/XAPK, no network traffic interception yet.
+* Store bundles (XAPK, bundletool `.apks` and other zips of split APKs) are scanned through their base APK, with the splits' code, native libraries and assets merged in. `verify` cannot install a bundle yet: install it with `adb install-multiple` and pass `-skip-install`.
+* In an obfuscated app, class names no longer show which code is a library, so a custom TLS validator in a renamed class is reported at low severity with a note to check it by hand.
+* No iOS, no AAB, no network traffic interception yet.
 * A scanner finds known patterns. It does not replace a manual review.
 
 ## Roadmap
